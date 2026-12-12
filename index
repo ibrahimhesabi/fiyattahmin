@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Etiket Avı – Fiyat Tahmin Oyunu</title>
+<style>
+:root{--bg:#1b1f3b;--panel:#262b52;--line:#3a4075;--tx:#f4f4f6;--mut:#a9aed3;--tag:#ffd23f;--ink:#1b1f3b;--red:#e4572e;--ok:#3bb273}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:"Trebuchet MS",Verdana,sans-serif;min-height:100vh;display:flex;justify-content:center;padding:18px 14px 40px}
+main{width:100%;max-width:560px}
+h1{font-size:2rem;margin:6px 0 4px;letter-spacing:-.02em}
+h2{font-size:1.15rem;margin:0 0 8px}
+p.alt{margin:0 0 18px;color:var(--mut)}
+.box{background:var(--panel);border:2px solid var(--line);border-radius:6px;padding:16px;margin-bottom:14px}
+label{display:block;font-weight:700;margin-bottom:8px}
+input,select{width:100%;padding:12px;border:2px solid var(--line);border-radius:4px;background:var(--bg);color:var(--tx);font:inherit;font-size:1.1rem}
+input:focus,select:focus,button:focus-visible{outline:3px solid var(--tag);outline-offset:2px}
+button{padding:12px 18px;border:0;border-radius:4px;background:var(--tag);color:var(--ink);font:inherit;font-weight:700;font-size:1rem;cursor:pointer}
+button.sec{background:var(--line);color:var(--tx)}
+button:disabled{opacity:.4;cursor:not-allowed}
+.full{width:100%;margin-top:12px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{background:var(--line);border-radius:4px;padding:6px 12px}
+.chip.ok{background:var(--ok);color:#fff}
+.urun img{width:100%;height:240px;object-fit:contain;background:#fff;border-radius:4px}
+.urun h2{margin:12px 0 4px;line-height:1.3}
+.kaynak,.mut{color:var(--mut);font-size:.9rem}
+.sira{background:var(--tag);color:var(--ink);padding:10px 14px;border-radius:4px;font-weight:700;margin-bottom:12px}
+.etiket{background:var(--tag);color:var(--ink);border-radius:4px;padding:14px 18px;text-align:center;border-left:14px solid var(--red)}
+.etiket small{display:block;font-weight:700}
+.etiket strong{font-size:2.6rem;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.sonuc{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.sonuc:last-child{border:0}
+.sonuc.kazanan{color:var(--ok);font-weight:700}
+.sag{text-align:right;font-variant-numeric:tabular-nums}
+.hata{color:var(--red);font-weight:700}
+a{color:var(--tag)}
+</style>
+</head>
+<body>
+<main>
+<h1>Etiket Avı</h1>
+<p class="alt">Ürünün gerçek fiyatına en yakın tahmini yapan turu kazanır.</p>
+<div id="app"></div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+// Sadece bu üç mağazadan gelen ürünler kabul edilir.
+const IZINLI = {"Vatan Bilgisayar":"vatanbilgisayar.com","Teknosa":"teknosa.com","MediaMarkt":"mediamarkt.com.tr"};
+const ON = 'etiketavi-', KARAKTER = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const app = document.getElementById('app');
+let urunler = [], peer = null, rol = null, kod = '', benId = '', benAd = '', tur = 5;
+let G = null, baglantilar = {}, hostConn = null, cizilen = '', davetLink = '';
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const tl = n => Math.round(n).toLocaleString('tr-TR') + ' ₺';
+const parse = v => { const n = parseFloat(String(v).replace(/[^\d.,]/g,'').replace(/\./g,'').replace(',','.')); return isFinite(n) ? n : NaN; };
+const karistir = a => { a = a.slice(); for (let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];} return a; };
+
+function gecerli(u){
+  try{
+    const alan = IZINLI[u.kaynak]; if(!alan || !u.ad || !(u.fiyat > 0)) return false;
+    const h = new URL(u.link).hostname.replace(/^www\./,'');
+    return h === alan || h.endsWith('.' + alan);
+  }catch(e){ return false; }
+}
+
+fetch('urunler.json', {cache:'no-store'}).then(r => r.json())
+  .then(a => { urunler = a.filter(gecerli); }).catch(() => { urunler = []; })
+  .finally(() => giris());
+
+/* ---------- Giriş ---------- */
+function giris(hata){
+  cizilen = '';
+  const p = (new URLSearchParams(location.search).get('oda') || '').toUpperCase();
+  app.innerHTML = `
+  <div class="box"><label for="ad">Adın</label>
+    <input id="ad" maxlength="20" placeholder="Örn. Ayşe" value="${esc(benAd)}"></div>
+  <div class="box"><h2>Oda kur</h2><p class="mut">Odayı sen kurarsın, arkadaşların kodla katılır.</p>
+    <button class="full" onclick="kur()">Oda kur</button></div>
+  <div class="box"><h2>Odaya katıl</h2><label for="kod">Oda kodu</label>
+    <input id="kod" maxlength="4" placeholder="4 harfli kod" value="${esc(p)}" style="text-transform:uppercase">
+    <button class="full" onclick="katil()">Odaya katıl</button></div>
+  ${hata ? `<p class="hata">${esc(hata)}</p>` : ''}`;
+}
+function adAl(){
+  const v = document.getElementById('ad').value.trim();
+  if(!v){ giris('Önce adını yaz.'); return null; }
+  benAd = v; return v;
+}
+function temizle(){ try{ peer && peer.destroy(); }catch(e){} peer = null; rol = null; G = null; baglantilar = {}; hostConn = null; }
+
+/* ---------- Oda kuran (host) ---------- */
+function kur(){
+  if(!adAl()) return;
+  temizle();
+  kod = Array.from({length:4}, () => KARAKTER[Math.floor(Math.random()*KARAKTER.length)]).join('');
+  const p = peer = new Peer(ON + kod);
+  p.on('open', () => {
+    rol = 'host'; benId = 'host';
+    davetLink = location.origin + location.pathname + '?oda=' + kod;
+    G = {faz:'lobi', oy:[{id:'host', ad:benAd, puan:0, bagli:true}], tahmin:{}, i:0, urunler:[], sonuc:[]};
+    p.on('connection', c => {
+      baglantilar[c.peer] = c;
+      c.on('data', m => geldi(c.peer, m));
+      c.on('close', () => koptu(c.peer));
+    });
+    yayinla();
+  });
+  p.on('error', e => {
+    if(e.type === 'unavailable-id') return kur();
+    temizle(); giris('Bağlantı hatası (' + e.type + '). Sayfayı yenileyip tekrar dene.');
+  });
+}
+
+function gonder(id, m){ const c = baglantilar[id]; if(c && c.open) c.send(m); }
+
+function gorunum(){
+  const u = G.urunler[G.i];
+  const v = {tip:'durum', faz:G.faz, kod, i:G.i, toplam:G.urunler.length,
+    oy:G.oy.map(o => ({id:o.id, ad:o.ad, puan:o.puan, bagli:o.bagli, verdi:o.id in G.tahmin}))};
+  if((G.faz === 'tahmin' || G.faz === 'sonuc') && u) v.u = {ad:u.ad, resim:u.resim, kaynak:u.kaynak, tarih:u.tarih};
+  if(G.faz === 'sonuc'){ v.u.fiyat = u.fiyat; v.u.link = u.link; v.sonuc = G.sonuc; }
+  return v;
+}
+function yayinla(){
+  const v = gorunum();
+  render(v);
+  Object.keys(baglantilar).forEach(id => gonder(id, v));
+}
+
+function geldi(id, m){
+  if(m.tip === 'katil'){
+    if(G.faz !== 'lobi') return gonder(id, {tip:'red', neden:'Oyun çoktan başladı. Bir sonraki oyunu bekle.'});
+    let a = String(m.ad || 'Oyuncu').slice(0,20), n = 2; const ilk = a;
+    while(G.oy.some(o => o.ad === a)) a = ilk + ' ' + n++;
+    if(!G.oy.some(o => o.id === id)) G.oy.push({id, ad:a, puan:0, bagli:true});
+    yayinla();
+  } else if(m.tip === 'tahmin'){
+    const n = Number(m.v);
+    if(G.faz !== 'tahmin' || id in G.tahmin || !(n > 0)) return;
+    G.tahmin[id] = n; kontrol();
+  }
+}
+function koptu(id){
+  delete baglantilar[id];
+  if(G.faz === 'lobi') G.oy = G.oy.filter(o => o.id !== id);
+  else { const o = G.oy.find(o => o.id === id); if(o) o.bagli = false; }
+  if(G.faz === 'tahmin') kontrol(); else yayinla();
+}
+function kontrol(){
+  const bekleyen = G.oy.filter(o => o.bagli && !(o.id in G.tahmin));
+  if(bekleyen.length) return yayinla();
+  const u = G.urunler[G.i];
+  const liste = G.oy.filter(o => o.id in G.tahmin).map(o => ({ad:o.ad, id:o.id, v:G.tahmin[o.id], fark:Math.abs(G.tahmin[o.id]-u.fiyat)})).sort((a,b) => a.fark-b.fark);
+  if(liste.length){
+    const en = liste[0].fark;
+    liste.forEach(x => { x.k = Math.abs(x.fark-en) < 0.5; if(x.k) G.oy.find(o => o.id === x.id).puan++; });
+  }
+  G.sonuc = liste; G.faz = 'sonuc'; yayinla();
+}
+
+/* host butonları */
+function basla(){
+  const bagli = G.oy.filter(o => o.bagli);
+  if(bagli.length < 2 || !urunler.length) return;
+  G.urunler = karistir(urunler).slice(0, Math.min(tur, urunler.length));
+  G.oy.forEach(o => o.puan = 0);
+  G.i = 0; G.tahmin = {}; G.faz = 'tahmin'; yayinla();
+}
+function sonraki(){
+  if(G.i >= G.urunler.length-1) G.faz = 'final';
+  else { G.i++; G.tahmin = {}; G.faz = 'tahmin'; }
+  yayinla();
+}
+function yeniOyun(){ G.faz = 'lobi'; G.tahmin = {}; G.oy = G.oy.filter(o => o.bagli); G.oy.forEach(o => o.puan = 0); yayinla(); }
+
+/* ---------- Katılan oyuncu ---------- */
+function katil(){
+  if(!adAl()) return;
+  const k = document.getElementById('kod').value.trim().toUpperCase();
+  if(k.length !== 4) return giris('4 harfli oda kodunu gir.');
+  temizle(); kod = k;
+  const p = peer = new Peer();
+  p.on('open', id => {
+    benId = id;
+    const c = hostConn = p.connect(ON + kod, {reliable:true});
+    c.on('open', () => c.send({tip:'katil', ad:benAd}));
+    c.on('data', m => {
+      if(m.tip === 'durum'){ rol = 'oyuncu'; render(m); }
+      else if(m.tip === 'red'){ temizle(); giris(m.neden); }
+    });
+    c.on('close', () => { if(peer){ temizle(); giris('Oda kapandı ya da bağlantı koptu.'); } });
+  });
+  p.on('error', e => {
+    temizle();
+    giris(e.type === 'peer-unavailable' ? 'Oda bulunamadı. Kodu kontrol et.' : 'Bağlantı hatası (' + e.type + '). Tekrar dene.');
+  });
+}
+function tahminGonder(n){
+  if(rol === 'host') geldi('host', {tip:'tahmin', v:n});
+  else if(hostConn && hostConn.open) hostConn.send({tip:'tahmin', v:n});
+}
+
+/* ---------- Ekranlar ---------- */
+function render(v){
+  if(v.faz !== 'tahmin') cizilen = '';
+  ({lobi, tahmin:tahminEkrani, sonuc:sonucEkrani, final:finalEkrani})[v.faz](v);
+}
+function urunKarti(v){
+  const u = v.u;
+  return `<div class="box urun"><div class="mut">Ürün ${v.i+1} / ${v.toplam}</div>
+    ${u.resim ? `<img src="${esc(u.resim)}" alt="" onerror="this.style.display='none'">` : ''}
+    <h2>${esc(u.ad)}</h2><div class="kaynak">${esc(u.kaynak)}${u.tarih ? ', fiyat ' + esc(u.tarih) + ' tarihinde alındı' : ''}</div></div>`;
+}
+function oyuncuListe(v){
+  return v.oy.map((o,i) => `<div class="sonuc"><span>${esc(o.ad)}${o.id===benId?' (sen)':''}</span><span class="mut">${i===0?'oda kurucusu':''}${o.bagli?'':' ayrıldı'}</span></div>`).join('');
+}
+
+function lobi(v){
+  const host = rol === 'host';
+  app.innerHTML = `
+  <div class="etiket"><small>Oda kodu</small><strong>${esc(v.kod)}</strong></div>
+  <p class="mut">Arkadaşların bu siteyi açıp kodu girsin ya da davet linkini paylaş.</p>
+  ${host ? `<button class="sec" id="kb" onclick="kopyala()">Davet linkini kopyala</button>` : ''}
+  <div class="box" style="margin-top:14px"><h2>Oyuncular (${v.oy.length})</h2>${oyuncuListe(v)}</div>
+  ${host ? `<div class="box"><label for="tur">Kaç ürün oynanacak?</label>
+    <select id="tur" onchange="tur=+this.value">${[3,5,8,10,15].map(n => `<option value="${n}" ${n===tur?'selected':''}>${n} ürün</option>`).join('')}</select>
+    <p class="mut">${urunler.length ? urunler.length + ' ürün hazır.' : 'Ürün listesi boş: urunler.json bulunamadı ya da izinli mağazalardan ürün içermiyor.'}</p>
+    <button class="full" ${v.oy.length >= 2 && urunler.length ? '' : 'disabled'} onclick="basla()">Oyunu başlat</button>
+    ${v.oy.length < 2 ? '<p class="mut">Başlatmak için en az 2 oyuncu gerekir.</p>' : ''}</div>`
+  : `<p class="mut">Oda kurucusunun oyunu başlatması bekleniyor.</p>`}`;
+}
+function kopyala(){
+  const b = document.getElementById('kb');
+  (navigator.clipboard ? navigator.clipboard.writeText(davetLink) : Promise.reject())
+    .then(() => { b.textContent = 'Kopyalandı'; }).catch(() => { prompt('Linki kopyala:', davetLink); });
+}
+
+function durumHtml(v){
+  return '<div class="chips">' + v.oy.filter(o => o.bagli).map(o => `<span class="chip ${o.verdi?'ok':''}">${o.verdi?'✓ ':''}${esc(o.ad)}</span>`).join('') + '</div>';
+}
+function tahminEkrani(v){
+  const ben = v.oy.find(o => o.id === benId) || {};
+  const anahtar = 'tahmin:' + v.i;
+  if(cizilen === anahtar && !ben.verdi && document.getElementById('th')){
+    document.getElementById('durum').innerHTML = durumHtml(v); return;
+  }
+  cizilen = anahtar;
+  app.innerHTML = urunKarti(v) + (ben.verdi
+    ? `<div class="box"><div class="sira">Tahminin kilitlendi. Diğerleri bekleniyor.</div><div id="durum">${durumHtml(v)}</div></div>`
+    : `<div class="box"><label for="th">Tahminin (₺)</label>
+        <input id="th" inputmode="decimal" autocomplete="off" placeholder="Örn. 12.500">
+        <p class="hata" id="hata"></p>
+        <button class="full" onclick="kilitle()">Tahmini kilitle</button>
+        <div id="durum" style="margin-top:12px">${durumHtml(v)}</div></div>`);
+  const i = document.getElementById('th');
+  if(i){ i.focus(); i.addEventListener('keydown', e => { if(e.key === 'Enter') kilitle(); }); }
+}
+function kilitle(){
+  const n = parse(document.getElementById('th').value);
+  if(!(n > 0)){ document.getElementById('hata').textContent = 'Geçerli bir fiyat gir.'; return; }
+  tahminGonder(n);
+}
+
+function sonucEkrani(v){
+  const son = v.i === v.toplam-1, host = rol === 'host';
+  app.innerHTML = urunKarti(v) + `
+  <div class="etiket"><small>Gerçek fiyat</small><strong>${tl(v.u.fiyat)}</strong></div>
+  <div class="box" style="margin-top:14px">
+    ${v.sonuc.map(t => `<div class="sonuc ${t.k?'kazanan':''}"><span>${t.k?'🏆 ':''}${esc(t.ad)}</span><span class="sag">${tl(t.v)}<br><span class="mut">${t.v >= v.u.fiyat ? '+' : '−'}${tl(t.fark)} fark</span></span></div>`).join('')}</div>
+  <p class="mut"><a href="${esc(v.u.link)}" target="_blank" rel="noopener noreferrer">Ürünü mağaza sitesinde gör</a></p>
+  ${host ? `<button class="full" onclick="sonraki()">${son ? 'Sonuçları göster' : 'Sonraki ürün'}</button>` : `<p class="mut">Oda kurucusu ${son ? 'sonuçları açacak' : 'sonraki ürüne geçecek'}.</p>`}`;
+}
+
+function finalEkrani(v){
+  const s = v.oy.slice().sort((a,b) => b.puan-a.puan), top = s[0].puan;
+  app.innerHTML = `<div class="box"><h2>Oyun bitti</h2>
+    ${s.map(o => `<div class="sonuc ${o.puan===top?'kazanan':''}"><span>${o.puan===top?'🏆 ':''}${esc(o.ad)}</span><span class="sag">${o.puan} puan</span></div>`).join('')}</div>
+    ${rol === 'host' ? `<button class="full" onclick="yeniOyun()">Yeni oyun (odaya dön)</button>` : `<p class="mut">Oda kurucusu yeni oyunu açabilir.</p>`}`;
+}
+</script>
+</body>
+</html>
