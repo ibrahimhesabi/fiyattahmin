@@ -1,0 +1,7 @@
+{
+  "name": "etiket-avi-toplayici",
+  "private": true,
+  "type": "module",
+  "scripts": { "topla": "node topla.mjs" },
+  "dependencies": { "playwright": "1.49.1" }
+}
